@@ -27,8 +27,9 @@ jobs:
           echo "ndk.dir=$ANDROID_HOME/ndk/28.2.13676358" >> android/app/local.properties
       - name: Build ondevice stage
         run: |
+          sudo apt-get update && sudo apt-get install -y zsh
           mkdir -p /tmp/nxwork
-          bash android/ondevice/build.sh /tmp/nxwork all
+          zsh android/ondevice/build.sh /tmp/nxwork all
       - name: Assemble APK
         run: |
           cd android/app
