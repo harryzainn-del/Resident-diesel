@@ -1,0 +1,47 @@
+# Provisional game profile (generated from the dump with dm/games/profile_guess.py, not checked by hand)
+# 0400A58024718000, SDK 20, survey Android
+
+# ---- Identity ----
+title_id	0400A58024718000
+program_id	0400A58024718000
+
+# ---- App ----
+name	Resident Evil Requiem
+ipa	0400a58024718000.ipa
+app_category	public.app-category.games
+
+# ---- Versions ----
+build	v0	?	main=3501ac0981188ceabf2dcc48cf02e4ca	sdk=820cd7d096aac448693f504400cc2375
+package	v0
+shader_versions	v0
+
+# ---- Files ----
+# loaded module dependencies; omitted: subsdk0 (C / libc), subsdk1 (C / libc)
+modules	main sdk
+romfs_marker	re_chunk_000.pak
+zip_store	.pak:.metallib
+
+# ---- Memory ----
+# module region, alias, stacks and room for the application heap
+mem_reserve	0x1260000000
+# 39-bit guest address space with NPDM virtual memory: 64 GiB alias region
+mem_alias	0x1000000000
+mem_stack	0x10000000
+# Switch 2 application pool estimate (9 GB)
+app_pool	0x240000000
+# the NPDM declares 40 MB of system resource
+sys_resource	0x2800000
+
+# ---- Shader split ----
+shader_groups	/natives/=natives
+shader_note	0400A58024718000 shaders (provisional profile)
+survey_key	83b43bd224fee6b656ab0d36e7a3ace742f1e9944c61246b1e8bfdc128c27bac
+survey_revision	06159206b998de96db90b750adb5e2ad3645f49b78fb424aa09867027e054a37
+graphics	nvn
+graphics_imports	nvn
+source_build	main=3501ac0981188ceabf2dcc48cf02e4ca
+source_build	rtld=2672a2ebb3fd162a42916107bcd8267c
+source_build	sdk=820cd7d096aac448693f504400cc2375
+source_build	subsdk0=2440dd6fdaaff65f9afb1aa31c593098
+source_build	subsdk1=95e1bacb2ad2b6f83b671ba4022c3893
+mem_used	0xfd08000
