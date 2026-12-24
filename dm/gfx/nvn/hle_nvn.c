@@ -17,7 +17,33 @@
 #include "nvn_mtl.h"
 #include "nvn_pace.h"
 #ifdef __ANDROID__
+#include <sys/syscall.h>
 #include "../vk_android/vka_bind.h"
+#ifndef MFD_CLOEXEC
+#define MFD_CLOEXEC 0x0001U
+#endif
+static pthread_mutex_t g_pfd_mu = PTHREAD_MUTEX_INITIALIZER;
+static struct { const pool_t *p; int fd; } *g_pfd;
+static int g_npfd, g_cpfd;
+static void phys_fd_set(const pool_t *p, int fd) {
+    pthread_mutex_lock(&g_pfd_mu);
+    for (int i = 0; i < g_npfd; i++) if (g_pfd[i].p == p) { if (g_pfd[i].fd >= 0) close(g_pfd[i].fd); g_pfd[i].fd = fd; pthread_mutex_unlock(&g_pfd_mu); return; }
+    if (g_npfd == g_cpfd) { g_cpfd = g_cpfd ? g_cpfd * 2 : 64; g_pfd = realloc(g_pfd, g_cpfd * sizeof(*g_pfd)); }
+    g_pfd[g_npfd].p = p; g_pfd[g_npfd].fd = fd; g_npfd++;
+    pthread_mutex_unlock(&g_pfd_mu);
+}
+static int phys_fd_get(const pool_t *p) {
+    int fd = -1;
+    pthread_mutex_lock(&g_pfd_mu);
+    for (int i = 0; i < g_npfd; i++) if (g_pfd[i].p == p) { fd = g_pfd[i].fd; break; }
+    pthread_mutex_unlock(&g_pfd_mu);
+    return fd;
+}
+static void phys_fd_del(const pool_t *p) {
+    pthread_mutex_lock(&g_pfd_mu);
+    for (int i = 0; i < g_npfd; i++) if (g_pfd[i].p == p) { if (g_pfd[i].fd >= 0) close(g_pfd[i].fd); g_pfd[i] = g_pfd[--g_npfd]; break; }
+    pthread_mutex_unlock(&g_pfd_mu);
+}
 #endif
 #include "nvn_fstep.h"
 #include "nvn_timestamp.h"
@@ -613,6 +639,24 @@ NVN(nvnMemoryPoolInitialize, NVNboolean, NVNmemoryPool *p, const NVNmemoryPoolBu
         // File-backed pools (vka_mem.c, DM_MEM_FILEBACK; shader code by default on Android): kind 1 shader code, 2 a pool that may hold texture storage (not physical, virtual or compressible)
         int fbk = (o->flags & NVN_MEMORY_POOL_FLAGS_SHADER_CODE) ? 1 : !(o->flags & (NVN_MEMORY_POOL_FLAGS_PHYSICAL | NVN_MEMORY_POOL_FLAGS_VIRTUAL | NVN_MEMORY_POOL_FLAGS_COMPRESSIBLE)) ? 2 : 0;
         if (fbk) dm_gfx_pool_fileback(o->mem, o->size, fbk);
+#ifdef __ANDROID__
+        if ((o->flags & NVN_MEMORY_POOL_FLAGS_PHYSICAL) && o->size > 0 && (((uintptr_t)o->mem | o->size) & 0xFFF) == 0) {
+            int pfd = (int)syscall(__NR_memfd_create, "nvn_phys", MFD_CLOEXEC);
+            if (pfd >= 0) {
+                if (ftruncate(pfd, (off_t)o->size) == 0) {
+                    (void)pwrite(pfd, o->mem, (size_t)o->size, 0);
+                    void *pm = mmap(o->mem, (size_t)o->size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, pfd, 0);
+                    if (pm == o->mem) {
+                        phys_fd_set(o, pfd);
+                    } else {
+                        close(pfd);
+                    }
+                } else {
+                    close(pfd);
+                }
+            }
+        }
+#endif
         nvn_dirty_add_range(o->mem, o->size); pc_add(o);
     }
     if (!o->mem && !(o->flags & 0x200)) LOG("[RED] MemoryPoolInitialize: non-virtual pool has no storage flags=%#x size=%#llx", o->flags, o->size);
@@ -622,6 +666,9 @@ NVN(nvnMemoryPoolInitialize, NVNboolean, NVNmemoryPool *p, const NVNmemoryPoolBu
 }
 static void fl_add(const uint8_t *a, uint64_t n); static void fl_drop(const uint8_t *a, uint64_t n);   // flushed ranges, see nvn_flushed
 NVN(nvnMemoryPoolFinalize, void, NVNmemoryPool *p) { pthread_rwlock_wrlock(&g_pl_use); pl_del((const pool_t *)p); pthread_rwlock_unlock(&g_pl_use); pc_del((const pool_t *)p); shp_del((const pool_t *)p); if (((pool_t *)p)->flags & 0x200 && ((pool_t *)p)->vp) vpool_release((pool_t *)p);
+#ifdef __ANDROID__
+    if (!(((pool_t *)p)->flags & 0x200)) phys_fd_del((const pool_t *)p);
+#endif
     if (((pool_t *)p)->mem && !(((pool_t *)p)->flags & 0x200)) {   // A virtual pool's storage is borrowed from a physical pool; do not unregister it
  nvn_dirty_remove_range(((pool_t *)p)->mem); mtl_pool_del(((pool_t *)p)->mem); fl_drop(((pool_t *)p)->mem, ((pool_t *)p)->size); } mtl_alias_drop_pool(p); ((pool_t *)p)->magic = 0; }
 static void ft_flush(const uint8_t *a, uint64_t n);
@@ -3036,8 +3083,28 @@ static int vpool_map(struct vpool *v, const map_req *r) {   // caller holds g_vp
     }
     uintptr_t from = (uintptr_t)ph->mem + (uintptr_t)r->poff;
 #if !PLAT_APPLE
+#ifdef __ANDROID__
+    (void)from;
+    int pfd = phys_fd_get(ph);
+    if (pfd < 0) {
+        static _Atomic int once;
+        if (!atomic_exchange(&once, 1)) LOG("[RED] virtual pool %p: physical pool %p has no memfd backing", (const void *)v->pool, (const void *)ph);
+        return 1;
+    }
+    void *am = mmap((void *)to, (size_t)r->size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, pfd, (off_t)r->poff);
+    if (am != (void *)to) {
+        LOG("[RED] virtual pool memfd map %#llx -> %p (%#llx bytes) failed (errno %d)", (unsigned long long)r->poff, (void *)to, (unsigned long long)r->size, errno);
+        return 0;
+    }
+    vrun_set(v, (uint64_t)r->voff, (uint64_t)r->voff + r->size, 1);
+    uint64_t end = (uint64_t)r->voff + r->size;
+    if (end >> 27 > v->top >> 27) LOG("[nvn] virtual pool %p: mapped up to %#llx (%d runs)", (const void *)v->pool, (unsigned long long)end, v->nrun);
+    if (end > v->top) v->top = end;
+    return 1;
+#else
     (void)from; { static _Atomic int once; if (!atomic_exchange(&once, 1)) LOG("[RED] virtual pool %p: aliasing physical pool pages is not yet on Android (memfd / placed Vulkan memory, android/PORTING.md)", (const void *)v->pool); }
     return 1;
+#endif
 #else
     vm_prot_t cur, max;
     kern_return_t kr = vm_remap(mach_task_self(), &to, r->size, 0, VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE, mach_task_self(), (vm_address_t)from, FALSE, &cur, &max, VM_INHERIT_NONE);
