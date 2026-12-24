@@ -17,33 +17,7 @@
 #include "nvn_mtl.h"
 #include "nvn_pace.h"
 #ifdef __ANDROID__
-#include <sys/syscall.h>
 #include "../vk_android/vka_bind.h"
-#ifndef MFD_CLOEXEC
-#define MFD_CLOEXEC 0x0001U
-#endif
-static pthread_mutex_t g_pfd_mu = PTHREAD_MUTEX_INITIALIZER;
-static struct { const pool_t *p; int fd; } *g_pfd;
-static int g_npfd, g_cpfd;
-static void phys_fd_set(const pool_t *p, int fd) {
-    pthread_mutex_lock(&g_pfd_mu);
-    for (int i = 0; i < g_npfd; i++) if (g_pfd[i].p == p) { if (g_pfd[i].fd >= 0) close(g_pfd[i].fd); g_pfd[i].fd = fd; pthread_mutex_unlock(&g_pfd_mu); return; }
-    if (g_npfd == g_cpfd) { g_cpfd = g_cpfd ? g_cpfd * 2 : 64; g_pfd = realloc(g_pfd, g_cpfd * sizeof(*g_pfd)); }
-    g_pfd[g_npfd].p = p; g_pfd[g_npfd].fd = fd; g_npfd++;
-    pthread_mutex_unlock(&g_pfd_mu);
-}
-static int phys_fd_get(const pool_t *p) {
-    int fd = -1;
-    pthread_mutex_lock(&g_pfd_mu);
-    for (int i = 0; i < g_npfd; i++) if (g_pfd[i].p == p) { fd = g_pfd[i].fd; break; }
-    pthread_mutex_unlock(&g_pfd_mu);
-    return fd;
-}
-static void phys_fd_del(const pool_t *p) {
-    pthread_mutex_lock(&g_pfd_mu);
-    for (int i = 0; i < g_npfd; i++) if (g_pfd[i].p == p) { if (g_pfd[i].fd >= 0) close(g_pfd[i].fd); g_pfd[i] = g_pfd[--g_npfd]; break; }
-    pthread_mutex_unlock(&g_pfd_mu);
-}
 #endif
 #include "nvn_fstep.h"
 #include "nvn_timestamp.h"
@@ -55,6 +29,12 @@ static void phys_fd_del(const pool_t *p) {
 #include <sys/sysctl.h>
 #endif
 #include <unistd.h>
+#ifdef __ANDROID__
+#include <sys/syscall.h>
+#ifndef MFD_CLOEXEC
+#define MFD_CLOEXEC 0x0001U
+#endif
+#endif
 #include <sys/mman.h>
 #include <errno.h>
 #if PLAT_MAC
@@ -627,6 +607,30 @@ static void shp_report(uint64_t presents) {
         (unsigned long long)presents, n, all / M, over ? " (more not in the table: placed as before)" : "", naddr, nobj, ngpu, gpu / M,
         g_shp_place ? "" : ": their ranges placed (DM_VK_PLACE_SHADER_POOLS=0; the rest stays guest memory)", o ? b : "none");
 }
+#ifdef __ANDROID__
+static pthread_mutex_t g_pfd_mu = PTHREAD_MUTEX_INITIALIZER;
+static struct { const pool_t *p; int fd; } *g_pfd;
+static int g_npfd, g_cpfd;
+static void phys_fd_set(const pool_t *p, int fd) {
+    pthread_mutex_lock(&g_pfd_mu);
+    for (int i = 0; i < g_npfd; i++) if (g_pfd[i].p == p) { if (g_pfd[i].fd >= 0) close(g_pfd[i].fd); g_pfd[i].fd = fd; pthread_mutex_unlock(&g_pfd_mu); return; }
+    if (g_npfd == g_cpfd) { g_cpfd = g_cpfd ? g_cpfd * 2 : 64; g_pfd = realloc(g_pfd, g_cpfd * sizeof(*g_pfd)); }
+    g_pfd[g_npfd].p = p; g_pfd[g_npfd].fd = fd; g_npfd++;
+    pthread_mutex_unlock(&g_pfd_mu);
+}
+static int phys_fd_get(const pool_t *p) {
+    int fd = -1;
+    pthread_mutex_lock(&g_pfd_mu);
+    for (int i = 0; i < g_npfd; i++) if (g_pfd[i].p == p) { fd = g_pfd[i].fd; break; }
+    pthread_mutex_unlock(&g_pfd_mu);
+    return fd;
+}
+static void phys_fd_del(const pool_t *p) {
+    pthread_mutex_lock(&g_pfd_mu);
+    for (int i = 0; i < g_npfd; i++) if (g_pfd[i].p == p) { if (g_pfd[i].fd >= 0) close(g_pfd[i].fd); g_pfd[i] = g_pfd[--g_npfd]; break; }
+    pthread_mutex_unlock(&g_pfd_mu);
+}
+#endif
 NVN(nvnMemoryPoolInitialize, NVNboolean, NVNmemoryPool *p, const NVNmemoryPoolBuilder *b) {
     const pool_builder_t *s = (const pool_builder_t *)b; pool_t *o = (pool_t *)p;
     pthread_mutex_lock(&g_pl_mu);   // (a pool initialized again without a Finalize: readers see its new fields only with its new serial)
