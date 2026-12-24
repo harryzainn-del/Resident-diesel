@@ -585,7 +585,7 @@ static inline void shp_bind(int k, uint64_t a, uint64_t n) {
     if (!a) return;
     if (__builtin_expect(atomic_load_explicit(&g_shp_n, memory_order_relaxed) != 0, 0)) shp_bind_slow(k, a, n);
 #ifdef __ANDROID__
-    if ((k == SHK_SSBO || k == SHK_IND || ((k == SHK_COPY || k == SHK_CLEAR || k == SHK_UPDATE) && n)) &&
+    if ((k == SHK_SSBO || k == SHK_UBO || k == SHK_VBUF || k == SHK_IBUF || k == SHK_TEX || k == SHK_IND || ((k == SHK_COPY || k == SHK_CLEAR || k == SHK_UPDATE) && n)) &&
         a >= atomic_load_explicit(&g_vp_lo, memory_order_relaxed) && a < atomic_load_explicit(&g_vp_hi, memory_order_relaxed))
         sparse_buffer_need(a, n);
 #endif
@@ -3101,6 +3101,7 @@ static int vpool_map(struct vpool *v, const map_req *r) {   // caller holds g_vp
         return 0;
     }
     vrun_set(v, (uint64_t)r->voff, (uint64_t)r->voff + r->size, 1);
+    mtl_pool_need((const void *)from, r->size, "a virtual pool mapping");
     uint64_t end = (uint64_t)r->voff + r->size;
     if (end >> 27 > v->top >> 27) LOG("[nvn] virtual pool %p: mapped up to %#llx (%d runs)", (const void *)v->pool, (unsigned long long)end, v->nrun);
     if (end > v->top) v->top = end;
