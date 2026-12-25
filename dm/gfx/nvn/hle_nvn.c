@@ -645,6 +645,7 @@ NVN(nvnMemoryPoolInitialize, NVNboolean, NVNmemoryPool *p, const NVNmemoryPoolBu
         if (fbk) dm_gfx_pool_fileback(o->mem, o->size, fbk);
 #ifdef __ANDROID__
         if ((o->flags & NVN_MEMORY_POOL_FLAGS_PHYSICAL) && o->size > 0 && (((uintptr_t)o->mem | o->size) & 0xFFF) == 0) {
+            o->flags &= ~NVN_MEMORY_POOL_FLAGS_GPU_NO_ACCESS;
             int pfd = (int)syscall(__NR_memfd_create, "nvn_phys", MFD_CLOEXEC);
             if (pfd >= 0) {
                 if (ftruncate(pfd, (off_t)o->size) == 0) {
@@ -652,6 +653,7 @@ NVN(nvnMemoryPoolInitialize, NVNboolean, NVNmemoryPool *p, const NVNmemoryPoolBu
                     void *pm = mmap(o->mem, (size_t)o->size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, pfd, 0);
                     if (pm == o->mem) {
                         phys_fd_set(o, pfd);
+                        mtl_pool_need(o->mem, o->size, "physical pool for virtual aliasing");
                     } else {
                         close(pfd);
                     }
@@ -3102,6 +3104,7 @@ static int vpool_map(struct vpool *v, const map_req *r) {   // caller holds g_vp
     }
     vrun_set(v, (uint64_t)r->voff, (uint64_t)r->voff + r->size, 1);
     mtl_pool_need((const void *)from, r->size, "a virtual pool mapping");
+    mtl_pool_need((const void *)to, r->size, "a virtual pool aliased range");
     uint64_t end = (uint64_t)r->voff + r->size;
     if (end >> 27 > v->top >> 27) LOG("[nvn] virtual pool %p: mapped up to %#llx (%d runs)", (const void *)v->pool, (unsigned long long)end, v->nrun);
     if (end > v->top) v->top = end;
