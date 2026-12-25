@@ -3082,6 +3082,10 @@ static int vpool_map(struct vpool *v, const map_req *r) {   // caller holds g_vp
                                                                    (const void *)v->pool, (uint64_t)r->voff + r->size > v->len ? "beyond the reservation" : "not aligned to the host page", r->phys ? "map" : "unmap", (unsigned long long)r->voff, (unsigned long long)r->size);
         return 1;
     }
+#ifdef __ANDROID__
+    extern void vka_valias_set(uint64_t, uint64_t, uint64_t, int);
+    vka_valias_set((uint64_t)to, (uint64_t)to + r->size, 0, 0);
+#endif
     if (!r->phys) {   // unmap: inaccessible pages again
         if (mmap((void *)to, r->size, PROT_NONE, MAP_ANON | MAP_PRIVATE | MAP_FIXED, -1, 0) == MAP_FAILED) { LOG("[RED] virtual pool unmap %#lx+%#llx failed (errno %d)", (unsigned long)to, (unsigned long long)r->size, errno); return 0; }
         vrun_set(v, (uint64_t)r->voff, (uint64_t)r->voff + r->size, 0); return 1;
@@ -3102,6 +3106,7 @@ static int vpool_map(struct vpool *v, const map_req *r) {   // caller holds g_vp
         return 0;
     }
     vrun_set(v, (uint64_t)r->voff, (uint64_t)r->voff + r->size, 1);
+    vka_valias_set((uint64_t)to, (uint64_t)to + r->size, (uint64_t)from, 1);
     mtl_pool_need((const void *)from, r->size, "a virtual pool mapping");
     uint64_t end = (uint64_t)r->voff + r->size;
     if (end >> 27 > v->top >> 27) LOG("[nvn] virtual pool %p: mapped up to %#llx (%d runs)", (const void *)v->pool, (unsigned long long)end, v->nrun);

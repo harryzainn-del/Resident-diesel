@@ -1393,10 +1393,54 @@ uint64_t vka_mem_sink(void) {
 }
 
 // The placed segments in address order (raw global memory's table, vka_draw.c gmem_map): at most max, the count returned
+static struct { uint64_t vlo, vhi, plo; } *g_valias;
+static int g_nvalias, g_cvalias;
+void vka_valias_set(uint64_t vlo, uint64_t vhi, uint64_t plo, int add) {
+    pthread_rwlock_wrlock(&g_rw);
+    int w = 0;
+    for (int i = 0; i < g_nvalias; i++) {
+        uint64_t a = g_valias[i].vlo, b = g_valias[i].vhi, p = g_valias[i].plo;
+        if (b <= vlo || a >= vhi) { g_valias[w++] = g_valias[i]; continue; }
+        if (a < vlo) { g_valias[w].vlo = a; g_valias[w].vhi = vlo; g_valias[w].plo = p; w++; }
+        if (b > vhi) {
+            if (w == g_cvalias) { g_cvalias = g_cvalias ? g_cvalias * 2 : 256; g_valias = realloc(g_valias, g_cvalias * sizeof(*g_valias)); }
+            g_valias[w].vlo = vhi; g_valias[w].vhi = b; g_valias[w].plo = p + (vhi - a); w++;
+        }
+    }
+    g_nvalias = w;
+    if (add && vhi > vlo) {
+        if (g_nvalias == g_cvalias) { g_cvalias = g_cvalias ? g_cvalias * 2 : 256; g_valias = realloc(g_valias, g_cvalias * sizeof(*g_valias)); }
+        g_valias[g_nvalias].vlo = vlo; g_valias[g_nvalias].vhi = vhi; g_valias[g_nvalias].plo = plo; g_nvalias++;
+    }
+    atomic_fetch_add(&g_sg_gen, 1);
+    pthread_rwlock_unlock(&g_rw);
+}
 int vka_mem_chunks(uint64_t *lo, uint64_t *hi, uint64_t *bda, int max) {
     pthread_rwlock_rdlock(&g_rw);
-    int n = 0; for (int i = 0; i < g_nsg && n < max; i++) if (g_sg[i].bda) { lo[n] = g_sg[i].lo; hi[n] = g_sg[i].hi; bda[n] = g_sg[i].bda; n++; }
-    if (n == max && n < g_nsg) VRED_ONCE("more than %d placed segments: raw global memory sees the first %d", max, max);
+    int n = 0;
+    for (int i = 0; i < g_nsg && n < max; i++) if (g_sg[i].bda) { lo[n] = g_sg[i].lo; hi[n] = g_sg[i].hi; bda[n] = g_sg[i].bda; n++; }
+    for (int j = 0; j < g_nvalias && n < max; j++) {
+        uint64_t vlo = g_valias[j].vlo, vhi = g_valias[j].vhi, plo = g_valias[j].plo;
+        for (int i = 0; i < g_nsg && n < max; i++) {
+            if (!g_sg[i].bda) continue;
+            uint64_t phi = plo + (vhi - vlo);
+            uint64_t ov_lo = plo > g_sg[i].lo ? plo : g_sg[i].lo;
+            uint64_t ov_hi = phi < g_sg[i].hi ? phi : g_sg[i].hi;
+            if (ov_hi > ov_lo) {
+                lo[n] = vlo + (ov_lo - plo);
+                hi[n] = vlo + (ov_hi - plo);
+                bda[n] = g_sg[i].bda + (ov_lo - g_sg[i].lo);
+                n++;
+            }
+        }
+    }
+    for (int a = 1; a < n; a++) {
+        uint64_t tl = lo[a], th = hi[a], tb = bda[a];
+        int b = a;
+        while (b > 0 && lo[b - 1] > tl) { lo[b] = lo[b - 1]; hi[b] = hi[b - 1]; bda[b] = bda[b - 1]; b--; }
+        lo[b] = tl; hi[b] = th; bda[b] = tb;
+    }
+    if (n == max && n < g_nsg) VRED_ONCE("more than %d placed segments: raw global memory uses the first %d", max, max);
     pthread_rwlock_unlock(&g_rw);
     return n;
 }
