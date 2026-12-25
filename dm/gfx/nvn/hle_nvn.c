@@ -653,7 +653,6 @@ NVN(nvnMemoryPoolInitialize, NVNboolean, NVNmemoryPool *p, const NVNmemoryPoolBu
                     void *pm = mmap(o->mem, (size_t)o->size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, pfd, 0);
                     if (pm == o->mem) {
                         phys_fd_set(o, pfd);
-                        mtl_pool_need(o->mem, o->size, "physical pool for virtual aliasing");
                     } else {
                         close(pfd);
                     }
@@ -3104,7 +3103,6 @@ static int vpool_map(struct vpool *v, const map_req *r) {   // caller holds g_vp
     }
     vrun_set(v, (uint64_t)r->voff, (uint64_t)r->voff + r->size, 1);
     mtl_pool_need((const void *)from, r->size, "a virtual pool mapping");
-    mtl_pool_need((const void *)to, r->size, "a virtual pool aliased range");
     uint64_t end = (uint64_t)r->voff + r->size;
     if (end >> 27 > v->top >> 27) LOG("[nvn] virtual pool %p: mapped up to %#llx (%d runs)", (const void *)v->pool, (unsigned long long)end, v->nrun);
     if (end > v->top) v->top = end;
