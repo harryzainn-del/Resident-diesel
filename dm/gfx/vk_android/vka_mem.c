@@ -1327,11 +1327,44 @@ uint64_t vka_addr_run(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *
 // GPU-only operands may name a sparse reservation. Keep CPU-visible lookups strict: success there
 // also authorizes a direct load from the original address. Both the mapping and VkBuffer must cover the run.
 extern uint64_t nvn_sparse_buffer_run(uint64_t a, uint64_t n, uint64_t *physical);
+static VkBuffer g_sparse_sink_buf;
+static uint64_t vka_sparse_sink(VkBuffer *buf, VkDeviceSize *off) {
+    if (!g_sparse_sink_buf && V.dev) {
+        VkBuffer b; VkDeviceMemory mem; VkMemoryRequirements mr;
+        VkBufferCreateInfo bi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = 65536, .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT};
+        if (vk.vkCreateBuffer(V.dev, &bi, NULL, &b) == VK_SUCCESS) {
+            vk.vkGetBufferMemoryRequirements(V.dev, b, &mr);
+            uint32_t t = vka_mem_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, 0);
+            if (t == UINT32_MAX) t = vka_mem_type(mr.memoryTypeBits, 0, 0);
+            VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = mr.size, .memoryTypeIndex = t};
+            if (t != UINT32_MAX && vk.vkAllocateMemory(V.dev, &ai, NULL, &mem) == VK_SUCCESS) {
+                vk.vkBindBufferMemory(V.dev, b, mem, 0);
+                void *ptr = NULL;
+                if (vk.vkMapMemory(V.dev, mem, 0, mr.size, 0, &ptr) == VK_SUCCESS && ptr) { memset(ptr, 0, mr.size); vk.vkUnmapMemory(V.dev, mem); }
+                g_sparse_sink_buf = b;
+            }
+        }
+    }
+    if (!g_sparse_sink_buf) return 0;
+    if (buf) *buf = g_sparse_sink_buf;
+    if (off) *off = 0;
+    return 65536;
+}
 uint64_t vka_buffer_run(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *off, uint64_t *physical) {
     uint64_t p = addr, n = vka_addr_run(addr, len, buf, off);
     if (!n) {
-        n = nvn_sparse_buffer_run(addr, len, &p);
-        if (n) n = vka_addr_run(p, n, buf, off);
+        uint64_t sn = nvn_sparse_buffer_run(addr, len, &p);
+        if (sn) {
+            n = vka_addr_run(p, sn, buf, off);
+            if (!n && p) {
+                mtl_pool_need((const void *)(uintptr_t)p, sn, "sparse buffer");
+                n = vka_addr_run(p, sn, buf, off);
+            }
+        }
+        if (!n && addr >= 0x100000000ULL) {
+            n = vka_sparse_sink(buf, off);
+            p = 0;
+        }
     }
     if (physical) *physical = p;
     return n;
