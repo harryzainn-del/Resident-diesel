@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="logo.png" width="160" alt="Resident-diesel Logo">
+
 # 🧟 Resident-diesel (Asterwake Android Fork)
 
 **Custom Android Port & Vulkan Graphics Enhancements for RE Engine (Switch 2)**
