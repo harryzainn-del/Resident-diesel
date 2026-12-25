@@ -1417,32 +1417,72 @@ void vka_valias_set(uint64_t vlo, uint64_t vhi, uint64_t plo, int add) {
 }
 int vka_mem_chunks(uint64_t *lo, uint64_t *hi, uint64_t *bda, int max) {
     pthread_rwlock_rdlock(&g_rw);
-    int n = 0;
-    for (int i = 0; i < g_nsg && n < max; i++) if (g_sg[i].bda) { lo[n] = g_sg[i].lo; hi[n] = g_sg[i].hi; bda[n] = g_sg[i].bda; n++; }
-    for (int j = 0; j < g_nvalias && n < max; j++) {
+    int cap = 4096, raw_n = 0;
+    uint64_t *rlo = malloc(cap * sizeof(uint64_t));
+    uint64_t *rhi = malloc(cap * sizeof(uint64_t));
+    uint64_t *rbda = malloc(cap * sizeof(uint64_t));
+    for (int i = 0; i < g_nsg; i++) {
+        if (!g_sg[i].bda) continue;
+        if (raw_n == cap) { cap *= 2; rlo = realloc(rlo, cap*8); rhi = realloc(rhi, cap*8); rbda = realloc(rbda, cap*8); }
+        rlo[raw_n] = g_sg[i].lo; rhi[raw_n] = g_sg[i].hi; rbda[raw_n] = g_sg[i].bda; raw_n++;
+    }
+    for (int j = 0; j < g_nvalias; j++) {
         uint64_t vlo = g_valias[j].vlo, vhi = g_valias[j].vhi, plo = g_valias[j].plo;
-        for (int i = 0; i < g_nsg && n < max; i++) {
+        for (int i = 0; i < g_nsg; i++) {
             if (!g_sg[i].bda) continue;
             uint64_t phi = plo + (vhi - vlo);
             uint64_t ov_lo = plo > g_sg[i].lo ? plo : g_sg[i].lo;
-            uint64_t ov_hi = phi < g_sg[i].hi ? phi : g_sg[i].hi;
-            if (ov_hi > ov_lo) {
-                lo[n] = vlo + (ov_lo - plo);
-                hi[n] = vlo + (ov_hi - plo);
-                bda[n] = g_sg[i].bda + (ov_lo - g_sg[i].lo);
-                n++;
+            uint64_t phi_hi = phi < g_sg[i].hi ? phi : g_sg[i].hi;
+            if (phi_hi > ov_lo) {
+                if (raw_n == cap) { cap *= 2; rlo = realloc(rlo, cap*8); rhi = realloc(rhi, cap*8); rbda = realloc(rbda, cap*8); }
+                rlo[raw_n] = vlo + (ov_lo - plo);
+                rhi[raw_n] = vlo + (phi_hi - plo);
+                rbda[raw_n] = g_sg[i].bda + (ov_lo - g_sg[i].lo);
+                raw_n++;
             }
         }
     }
-    for (int a = 1; a < n; a++) {
-        uint64_t tl = lo[a], th = hi[a], tb = bda[a];
+    for (int a = 1; a < raw_n; a++) {
+        uint64_t tl = rlo[a], th = rhi[a], tb = rbda[a];
         int b = a;
-        while (b > 0 && lo[b - 1] > tl) { lo[b] = lo[b - 1]; hi[b] = hi[b - 1]; bda[b] = bda[b - 1]; b--; }
-        lo[b] = tl; hi[b] = th; bda[b] = tb;
+        while (b > 0 && rlo[b - 1] > tl) { rlo[b] = rlo[b - 1]; rhi[b] = rhi[b - 1]; rbda[b] = rbda[b - 1]; b--; }
+        rlo[b] = tl; rhi[b] = th; rbda[b] = tb;
     }
-    if (n == max && n < g_nsg) VRED_ONCE("more than %d placed segments: raw global memory uses the first %d", max, max);
+    int m = 0;
+    for (int i = 0; i < raw_n; i++) {
+        if (m > 0 && rlo[i] <= rhi[m - 1] && (rbda[i] - rlo[i]) == (rbda[m - 1] - rlo[m - 1])) {
+            if (rhi[i] > rhi[m - 1]) rhi[m - 1] = rhi[i];
+        } else {
+            rlo[m] = rlo[i]; rhi[m] = rhi[i]; rbda[m] = rbda[i]; m++;
+        }
+    }
+    int limit = max < 63 ? max : 63;
+    if (m > limit) {
+        for (int a = 0; a < limit; a++) {
+            int best = a;
+            uint64_t best_sz = rhi[a] - rlo[a];
+            for (int b = a + 1; b < m; b++) {
+                uint64_t sz = rhi[b] - rlo[b];
+                if (sz > best_sz) { best = b; best_sz = sz; }
+            }
+            if (best != a) {
+                uint64_t tl = rlo[a], th = rhi[a], tb = rbda[a];
+                rlo[a] = rlo[best]; rhi[a] = rhi[best]; rbda[a] = rbda[best];
+                rlo[best] = tl; rhi[best] = th; rbda[best] = tb;
+            }
+        }
+        m = limit;
+        for (int a = 1; a < m; a++) {
+            uint64_t tl = rlo[a], th = rhi[a], tb = rbda[a];
+            int b = a;
+            while (b > 0 && rlo[b - 1] > tl) { rlo[b] = rlo[b - 1]; rhi[b] = rhi[b - 1]; rbda[b] = rbda[b - 1]; b--; }
+            rlo[b] = tl; rhi[b] = th; rbda[b] = tb;
+        }
+    }
+    for (int i = 0; i < m; i++) { lo[i] = rlo[i]; hi[i] = rhi[i]; bda[i] = rbda[i]; }
+    free(rlo); free(rhi); free(rbda);
     pthread_rwlock_unlock(&g_rw);
-    return n;
+    return m;
 }
 
 // ---------- Pools ----------
