@@ -3278,7 +3278,7 @@ static int oot_atlas_prefetch(void) { return !strcmp(DM_GAME_ID, "0400486024DEC0
 static int oot_light_atlas(const treg_ent *e);
 static void img_age_out(uint64_t cur_frame) {
     int age = VKA_ENV("DM_VK_IMG_AGE", 0); static uint64_t last; static vka_img **c; static int ccap;
-    if (age <= 0 || cur_frame - last < 60 || VKA_ENV("DM_VK_EAGER_TEX", 0)) return;
+    if (age <= 0 || cur_frame - last < 60 || VKA_ENV("DM_VK_EAGER_TEX", 1)) return;
     last = cur_frame;
     if (ccap < g_nlive) { int n = g_nlive + 256; vka_img **a = realloc(c, (size_t)n * sizeof *a); if (!a) return; c = a; ccap = n; }
     uint64_t done_fence = vka_done(); int video = dm_movie_playing(), nc = 0;
@@ -3345,7 +3345,7 @@ static int overwrite_writer(const vka_img *im, vka_img **w, int nw, int one2d) {
 static void img_overwritten_out(uint64_t cur) {
     enum { EVERY = 10, UNUSED = 10, MOST = 256 };
     static uint64_t last; static vka_img **w; static int wcap;
-    if (cur - last < EVERY || !supersede_on() || VKA_ENV("DM_VK_EAGER_TEX", 0)) return;
+    if (cur - last < EVERY || !supersede_on() || VKA_ENV("DM_VK_EAGER_TEX", 1)) return;
     last = cur;
     if (wcap < g_nlive) { int n = g_nlive + 256; vka_img **a = realloc(w, (size_t)n * sizeof *a); if (!a) return; w = a; wcap = n; }
     int nw = 0, nc = 0; prune_ent c[MOST]; uint64_t done = vka_done();
@@ -3553,7 +3553,7 @@ static uint64_t g_drain_mv_pass, g_drain_mv_timeout;
 static void img_drain_blocks(uint64_t cur_frame, VkCommandBuffer cb) {   // caller holds g_tmu; cb: the submission's, at its start (vka_tex_prepare), for moves
     enum { DRAIN_STEP_MB = 64, DRAIN_IDLE_WAIT = 60, DRAIN_MOVE_MAX = 128 };   // DRAIN_MOVE_MAX: images moved a pass (each one an image made, bound and copied on this thread)
     int cap = VKA_ENV("DM_VK_IMG_DRAIN_MB", 256), mmb = cb ? VKA_ENV("DM_VK_IMG_MOVE_MB", 32) : 0; static uint64_t last;
-    int enabled = cap > 0 && cur_frame && !VKA_ENV("DM_VK_EAGER_TEX", 0);
+    int enabled = cap > 0 && cur_frame && !VKA_ENV("DM_VK_EAGER_TEX", 1);
     // A later submission may have run before this one on another replay queue.
     // The contiguous done fence alone cannot tell whether that work is still live.
     static uint64_t highest;
@@ -3762,7 +3762,7 @@ static void vka_tex_prune_locked(void) {
     // set over the limit is kept (logged below). Only with DM_VK_EAGER_TEX=1 (default 0): without it no image is made for a slot alone, so nothing to keep
     // Ocarina's baked-lighting atlases are such images too (DM_VK_OOT_LIGHT_ATLAS_PREFETCH): evicted after 300 frames unread and made again by write_tex one frame later,
     // up to 187 MB of them in one frame every 301 frames in Zora's Domain (frames of 100-355 ms under the RAM saver)
-    int eager = VKA_ENV("DM_VK_EAGER_TEX", 0), pool_keep = eager || oot_atlas_prefetch(), npool = 0;
+    int eager = VKA_ENV("DM_VK_EAGER_TEX", 1), pool_keep = eager || oot_atlas_prefetch(), npool = 0;
     if (pool_keep)
         for (int id = 1; id < g_ntreg; id++) {
             const treg_ent *te = &g_treg[id];
@@ -5206,7 +5206,7 @@ static void write_tex(int id, VkCommandBuffer cb, VkWriteDescriptorSet *w, VkDes
     // Ocarina of Time 6,000 images and 3.1-3.6 GiB of them in Link's house instead of 1,400 and 1.6 GiB, up to 4.5 GiB on a roam, and Android's low-memory killer closed it
     // (docs/reference/rendering.md "Textures read only through the pool were never made", issue #97). Open: make such a texture at its first read through the pool
     // A slot the GPU read through the pool while it held the null view (PFB_WANT, "Texture pool reads") is made here as a first use: the image the read asked for
-    int want = g_pfb_st && (g_pfb_st[id] & PFB_WANT), eager = want || VKA_ENV("DM_VK_EAGER_TEX", 0);
+    int want = g_pfb_st && (g_pfb_st[id] & PFB_WANT), eager = want || VKA_ENV("DM_VK_EAGER_TEX", 1);
     if (!eager && oot_atlas_prefetch() && oot_light_atlas(e)) eager = 1;
     if (want) g_pfb_st[id] &= (uint8_t)~PFB_WANT;
     // A texture object whose storage and shape a live image already holds (another texture object over the same storage drew it or uploaded it) reads that image now:
