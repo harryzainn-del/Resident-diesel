@@ -70,18 +70,20 @@ void mavc_avcc(mavc *a, const uint8_t *p, size_t n) {
 
 static int open_codec(mavc *a) {
     close_codec(a);
-    if (!a->nsps || !a->npps) { if (!a->red++) LOG("[RED] movie: AVC has no SPS / PPS, no pictures"); return 0; }
-    int w = 1920, h = 1080; if (!avc_sps_size(a->sps, (size_t)a->nsps, &w, &h) && !a->red++) LOG("[RED] movie: AVC SPS size not readable, configuring 1920×1080");
+    int w = 1920, h = 1080;
+    if (a->nsps && !avc_sps_size(a->sps, (size_t)a->nsps, &w, &h) && !a->red++) LOG("[RED] movie: AVC SPS size not readable, configuring 1920×1080");
     a->c = AMediaCodec_createDecoderByType("video/avc");
     if (!a->c) { if (!a->red++) LOG("[RED] movie: the phone has no H.264 decoder (video/avc), no pictures"); return 0; }
     uint8_t csd[2][4 + 512]; static const uint8_t sc[4] = {0, 0, 0, 1};
-    memcpy(csd[0], sc, 4); memcpy(csd[0] + 4, a->sps, (size_t)a->nsps); memcpy(csd[1], sc, 4); memcpy(csd[1] + 4, a->pps, (size_t)a->npps);
+    if (a->nsps && a->npps) {
+        memcpy(csd[0], sc, 4); memcpy(csd[0] + 4, a->sps, (size_t)a->nsps); memcpy(csd[1], sc, 4); memcpy(csd[1] + 4, a->pps, (size_t)a->npps);
+    }
     AMediaFormat *f = AMediaFormat_new();
     AMediaFormat_setString(f, AMEDIAFORMAT_KEY_MIME, "video/avc");
     AMediaFormat_setInt32(f, AMEDIAFORMAT_KEY_WIDTH, w); AMediaFormat_setInt32(f, AMEDIAFORMAT_KEY_HEIGHT, h);
     AMediaFormat_setInt32(f, AMEDIAFORMAT_KEY_COLOR_FORMAT, 21);   // COLOR_FormatYUV420SemiPlanar: NV12 in the ByteBuffer, which Codec2 converts to when asked
     AMediaFormat_setInt32(f, AMEDIAFORMAT_KEY_MAX_INPUT_SIZE, w * h * 3 / 2 > (1 << 20) ? w * h * 3 / 2 : 1 << 20);
-    AMediaFormat_setBuffer(f, "csd-0", csd[0], 4 + (size_t)a->nsps); AMediaFormat_setBuffer(f, "csd-1", csd[1], 4 + (size_t)a->npps);
+    if (a->nsps && a->npps) { AMediaFormat_setBuffer(f, "csd-0", csd[0], 4 + (size_t)a->nsps); AMediaFormat_setBuffer(f, "csd-1", csd[1], 4 + (size_t)a->npps); }
     media_status_t st = AMediaCodec_configure(a->c, f, NULL, NULL, 0);
     AMediaFormat_delete(f);
     if (st == AMEDIA_OK) st = AMediaCodec_start(a->c);
@@ -146,7 +148,7 @@ static ssize_t input_slot(mavc *a) {   // an input buffer, taking pictures out m
 typedef struct { mavc *a; size_t len; int picture; } au_ctx;
 static void au_add(void *ctx, const uint8_t *nal, size_t n) {   // the access unit in Annex B, without parameter sets (they are in the decoder's csd)
     au_ctx *c = ctx; mavc *a = c->a; int t = nal[0] & 31;
-    if (t == 7 || t == 8) { keep_ps(a, nal, n); return; }
+    if (t == 7 || t == 8) { keep_ps(a, nal, n); }
     if (t == 9) return;
     if (t >= 1 && t <= 5) c->picture = 1;
     if (c->len + 4 + n > a->aucap) { a->aucap = (c->len + 4 + n) * 2; a->au = realloc(a->au, a->aucap); if (!a->au) die("movie: AVC buffer allocation failed"); }
