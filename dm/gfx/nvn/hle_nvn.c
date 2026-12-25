@@ -679,9 +679,29 @@ NVN(nvnMemoryPoolFinalize, void, NVNmemoryPool *p) { pthread_rwlock_wrlock(&g_pl
 static void ft_flush(const uint8_t *a, uint64_t n);
 NVN(nvnMemoryPoolFlushMappedRange, void, const NVNmemoryPool *p, ptrdiff_t off, size_t n) {   // see ft_add and nvn_flushed
     const pool_t *o = (const pool_t *)p;
-    if (!o->mem) return;
-    if (!(o->flags & 0x200)) fl_add(o->mem + off, n);
-    ft_flush(o->mem + off, n);
+    if (!o->mem || !n) return;
+    if (!(o->flags & 0x200)) {
+        fl_add(o->mem + off, n);
+        ft_flush(o->mem + off, n);
+        return;
+    }
+    if (!o->vp) return;
+    pthread_mutex_lock(&g_vp_mu);
+    uint64_t cur = (uint64_t)off, end = cur + (uint64_t)n;
+    if (end > o->vp->len) end = o->vp->len;
+    while (cur < end) {
+        const vpte *e = vpt_get(o->vp, cur);
+        uint64_t next = (cur & ~0xFFFULL) + 0x1000ULL;
+        if (next > end) next = end;
+        if (e && e->phys) {
+            const uint8_t *pa = e->phys + (cur & 0xFFFULL);
+            size_t len = (size_t)(next - cur);
+            fl_add(pa, len);
+            ft_flush(pa, len);
+        }
+        cur = next;
+    }
+    pthread_mutex_unlock(&g_vp_mu);
 }
 NVN(nvnMemoryPoolGetBufferAddress, NVNbufferAddress, const NVNmemoryPool *p) {
     const pool_t *o = (const pool_t *)p; pc_use(o, 'a', 0, 0);
@@ -3107,6 +3127,8 @@ static int vpool_map(struct vpool *v, const map_req *r) {   // caller holds g_vp
     }
     vrun_set(v, (uint64_t)r->voff, (uint64_t)r->voff + r->size, 1);
     vka_valias_set((uint64_t)to, (uint64_t)to + r->size, (uint64_t)from, 1);
+    fl_add((const uint8_t *)from, r->size);
+    ft_flush((const uint8_t *)from, r->size);
     mtl_pool_need((const void *)from, r->size, "a virtual pool mapping");
     uint64_t end = (uint64_t)r->voff + r->size;
     if (end >> 27 > v->top >> 27) LOG("[nvn] virtual pool %p: mapped up to %#llx (%d runs)", (const void *)v->pool, (unsigned long long)end, v->nrun);
